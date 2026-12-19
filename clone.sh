@@ -19,11 +19,20 @@ VENDOR_REPO="$GH/android_vendor_xiaomi_redwood.git"
 
 # "repo url|destination"
 EXTRA_REPOS=(
-    "$GH/device_xiaomi_redwood-scarlet-kernel.git|device/xiaomi/redwood-kernel"
-    "$GH/vendor_xiaomi_redwood-miuicamera.git|vendor/xiaomi/redwood-miuicamera"
     "$GH/android_hardware_xiaomi.git|hardware/xiaomi"
     "$GH/vendor_bcr.git|vendor/bcr"
     "$GH/android_packages_apps_ViPER4AndroidFX.git|packages/apps/ViPER4AndroidFX"
+)
+
+# ─── Selectable kernel / camera ───────────────────────────────────
+# Picked in the Setup step. Each entry: "label|repo url|destination"
+KERNEL_OPTIONS=(
+    "Kernel 5.4|$GH/device_xiaomi_redwood-scarlet-kernel.git|device/xiaomi/redwood-kernel"
+    "Kernel 6.18|$GH/device_xiaomi_redwood-kernel-6.18.git|device/xiaomi/redwood-kernel-6.18"
+)
+CAMERA_OPTIONS=(
+    "Default camera|$GH/vendor_xiaomi_redwood-miuicamera.git|vendor/xiaomi/redwood-miuicamera"
+    "6.1 camera|$GH/redwood_miuicamera-6.git|vendor/xiaomi/redwood-miuicamera"
 )
 
 # ─── Android 16 rollback ──────────────────────────────────────────
@@ -416,6 +425,8 @@ $line"
 
 # ─── Steps ────────────────────────────────────────────────────────
 KEYS_NAME=""; KEYS_URL=""; KEYS_DEST=""
+KERNEL_NAME=""; KERNEL_URL=""; KERNEL_DEST=""
+CAMERA_NAME=""; CAMERA_URL=""; CAMERA_DEST=""
 REVERTED=0; REVERT_FAILED=0
 PRECONFIGURED_MATCH=""
 DEVICE_BRANCH=""
@@ -435,6 +446,25 @@ step_keys() {
         0) KEYS_NAME="Default keys"; KEYS_URL="$KEYS_REPO";     KEYS_DEST="vendor/lineage-priv/keys" ;;
         1) KEYS_NAME="POS keys";     KEYS_URL="$POS_KEYS_REPO"; KEYS_DEST="vendor/lineage-priv" ;;
     esac
+}
+
+# pick_option "Title" "var prefix" options...  — entries are "label|url|dest"
+step_kernel() {
+    local -a labels=() ; local e l u d
+    for e in "${KERNEL_OPTIONS[@]}"; do
+        IFS='|' read -r l u d <<< "$e"; labels+=("$l${TAB}→  $d")
+    done
+    menu "Kernel" "${labels[@]}"
+    IFS='|' read -r KERNEL_NAME KERNEL_URL KERNEL_DEST <<< "${KERNEL_OPTIONS[MENU_INDEX]}"
+}
+
+step_camera() {
+    local -a labels=() ; local e l u d
+    for e in "${CAMERA_OPTIONS[@]}"; do
+        IFS='|' read -r l u d <<< "$e"; labels+=("$l${TAB}→  $d")
+    done
+    menu "MIUI camera" "${labels[@]}"
+    IFS='|' read -r CAMERA_NAME CAMERA_URL CAMERA_DEST <<< "${CAMERA_OPTIONS[MENU_INDEX]}"
 }
 
 step_branch() {
@@ -505,7 +535,9 @@ step_review() {
     row "Keys"    "$KEYS_NAME  →  $KEYS_DEST"
     row "Branch"  "$DEVICE_BRANCH"
     row "Trees"   "$DEVICE/, vendor/xiaomi/redwood"
-    row "Extras"  "kernel, MIUI camera, hardware/xiaomi, BCR, ViPER4AndroidFX"
+    row "Kernel"  "$KERNEL_NAME  →  $KERNEL_DEST"
+    row "Camera"  "$CAMERA_NAME  →  $CAMERA_DEST"
+    row "Extras"  "hardware/xiaomi, BCR, ViPER4AndroidFX"
     if [[ -n "$PRECONFIGURED_MATCH" ]]; then
         row "ROM"  "pre-configured ($PRECONFIGURED_MATCH) — selection skipped"
     fi
@@ -523,6 +555,8 @@ step_clone() {
     clone "$KEYS_URL"    "$KEYS_DEST"
     clone "$DEVICE_REPO" "$DEVICE" "$DEVICE_BRANCH"
     clone "$VENDOR_REPO" vendor/xiaomi/redwood
+    clone "$KERNEL_URL" "$KERNEL_DEST"
+    clone "$CAMERA_URL" "$CAMERA_DEST"
     for entry in "${EXTRA_REPOS[@]}"; do
         clone "${entry%%|*}" "${entry#*|}"
     done
@@ -724,6 +758,8 @@ main() {
     WORK_TMP=$(mktemp -d)
     banner
     step_keys
+    step_kernel
+    step_camera
     step_branch
     step_review
     step_clone
