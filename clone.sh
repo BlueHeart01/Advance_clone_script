@@ -21,12 +21,14 @@ POS_PATCHES_REPO="$GH/vendor_pos-patches.git"
 DEVICE_REPO="$GH/android_device_xiaomi_redwood.git"
 VENDOR_REPO="$GH/android_vendor_xiaomi_redwood.git"
 DOLBY_REPO="$GH/redwood_hardware_dolby.git"
+VIPER_REPO="$GH/android_packages_apps_ViPER4AndroidFX.git"
+VIPER_DEST="packages/apps/ViPER4AndroidFX"
+VIPER_REVERT_COMMIT="c80810a0e9af5f77b28c4d2971c5bf9eddbaa870"
 
 # Fixed extras: "repo url|destination"
 EXTRA_REPOS=(
     "$GH/android_hardware_xiaomi.git|hardware/xiaomi"
     "$GH/vendor_bcr.git|vendor/bcr"
-    "$GH/android_packages_apps_ViPER4AndroidFX.git|packages/apps/ViPER4AndroidFX"
 )
 
 # ─── Selectable kernel / camera / dolby ───────────────────────────
@@ -89,6 +91,7 @@ OPT_KEYS=""
 OPT_KERNEL=""
 OPT_CAMERA=""
 OPT_DOLBY=""
+OPT_VIPER=""        # "", "yes", or "no"
 OPT_BRANCH=""
 OPT_VENDOR_BRANCH=""
 OPT_ROM=""
@@ -127,6 +130,8 @@ Setup Options:
                                 xiaomi-dv  -> xiaomi/dolby-dolbyvision
                                 skip       -> do not clone hardware/dolby
                                 (also accepts exact branch names)
+      --viper                 Revert ${VIPER_REVERT_COMMIT:0:9} & clone ViPER4AndroidFX
+      --no-viper              Skip ViPER4AndroidFX (default in -y)
   -b, --branch <name>         Device tree branch (android_device_xiaomi_redwood)
       --vendor-branch <name>  Vendor tree branch (auto-matched in -y if omitted)
 
@@ -154,7 +159,7 @@ Execution & Display:
 Examples:
   bash clone.sh
   bash clone.sh -b seventeen-qpr2 --dolby moto -r infinity -y --dry-run
-  bash clone.sh -b seventeen-qpr2 --dolby xiaomi-dv -r pixelos --depth 1 -y
+  bash clone.sh -b seventeen-qpr2 --dolby xiaomi-dv --viper -r pixelos --depth 1 -y
 EOF
 }
 
@@ -170,6 +175,8 @@ parse_args() {
             --list)          OPT_LIST=1; shift ;;
             --a16)           OPT_A16="yes"; shift ;;
             --no-a16)        OPT_A16="no"; shift ;;
+            --viper)         OPT_VIPER="yes"; shift ;;
+            --no-viper)      OPT_VIPER="no"; shift ;;
             -v|--version)    show_version; exit 0 ;;
             -h|--help)       usage; exit 0 ;;
             -k|--keys|--keys=*)
@@ -555,7 +562,7 @@ progress_bar() {
 }
 
 # ─── Banner & step rail ───────────────────────────────────────────
-WIZARD_STEPS=(Keys Kernel Camera Dolby Device Vendor Review)
+WIZARD_STEPS=(Keys Kernel Camera Dolby ViPER Device Vendor Review)
 
 render_banner() {
     local mode_tag="v${SCRIPT_VERSION}"
@@ -603,6 +610,7 @@ render_summary_strip() {
     [[ -n "$KERNEL_NAME" ]]    && parts+=("Kernel:$KERNEL_NAME")
     [[ -n "$CAMERA_NAME" ]]    && parts+=("Cam:$CAMERA_NAME")
     [[ -n "$DOLBY_NAME" ]]     && parts+=("Dolby:$DOLBY_NAME")
+    [[ -n "$VIPER_LABEL" ]]    && parts+=("ViPER:$VIPER_LABEL")
     [[ -n "$DEVICE_BRANCH" ]]  && parts+=("Dev:$DEVICE_BRANCH")
     [[ -n "$VENDOR_BRANCH" ]]  && parts+=("Ven:$VENDOR_BRANCH")
     (( ${#parts[@]} == 0 )) && return 0
@@ -988,6 +996,7 @@ KEYS_NAME=""; KEYS_URL=""; KEYS_DEST=""
 KERNEL_NAME=""; KERNEL_URL=""; KERNEL_DEST=""
 CAMERA_NAME=""; CAMERA_URL=""; CAMERA_DEST=""
 DOLBY_NAME=""; DOLBY_BRANCH=""; DOLBY_URL=""; DOLBY_DEST="hardware/dolby"
+VIPER_ENABLED=0; VIPER_LABEL=""; VIPER_STATUS=""
 
 DEVICE_BRANCH=""
 DEVICE_BRANCHES=()
@@ -1014,9 +1023,10 @@ step_is_interactive() {
         1) [[ -z "$OPT_KERNEL" && "$OPT_YES" -eq 0 ]] ;;
         2) [[ -z "$OPT_CAMERA" && "$OPT_YES" -eq 0 ]] ;;
         3) [[ -z "$OPT_DOLBY" && "$OPT_YES" -eq 0 ]] ;;
-        4) [[ -z "$OPT_BRANCH" ]] ;;
-        5) [[ -z "$OPT_VENDOR_BRANCH" && "$OPT_YES" -eq 0 ]] ;;
-        6) [[ "$OPT_YES" -eq 0 ]] ;;
+        4) [[ -z "$OPT_VIPER" && "$OPT_YES" -eq 0 ]] ;;
+        5) [[ -z "$OPT_BRANCH" ]] ;;
+        6) [[ -z "$OPT_VENDOR_BRANCH" && "$OPT_YES" -eq 0 ]] ;;
+        7) [[ "$OPT_YES" -eq 0 ]] ;;
     esac
 }
 
@@ -1146,10 +1156,47 @@ step_dolby() {
     return 0
 }
 
+step_viper() {
+    local choice="$OPT_VIPER"
+    if [[ -z "$choice" && "$OPT_YES" -eq 1 ]]; then
+        choice="no"
+    fi
+    if [[ -n "$choice" ]]; then
+        if (( WIZARD_DIR < 0 )); then
+            has_prev_interactive 4 && return 2
+            return 0
+        fi
+        if [[ "$choice" == "yes" ]]; then
+            VIPER_ENABLED=1
+            VIPER_LABEL="Yes"
+            (( ! IS_TTY || OPT_YES )) && ok "ViPER4AndroidFX › ${BOLD}Yes${NC} (revert ${VIPER_REVERT_COMMIT:0:9} & clone $VIPER_DEST)"
+        else
+            VIPER_ENABLED=0
+            VIPER_LABEL="Skip"
+            (( ! IS_TTY || OPT_YES )) && ok "ViPER4AndroidFX › ${BOLD}Skip${NC} (not cloned)"
+        fi
+        return 0
+    fi
+
+    render_wizard_screen 4
+    ALLOW_BACK=0; has_prev_interactive 4 && ALLOW_BACK=1
+    menu "Add ViPER4AndroidFX?" \
+        "Skip${TAB}don't clone $VIPER_DEST" \
+        "Yes${TAB}revert ${VIPER_REVERT_COMMIT:0:9} & clone → $VIPER_DEST" || return $?
+    if (( MENU_INDEX == 1 )); then
+        VIPER_ENABLED=1
+        VIPER_LABEL="Yes"
+    else
+        VIPER_ENABLED=0
+        VIPER_LABEL="Skip"
+    fi
+    return 0
+}
+
 step_device_branch() {
     if [[ -n "$OPT_BRANCH" ]]; then
         if (( WIZARD_DIR < 0 )); then
-            has_prev_interactive 4 && return 2
+            has_prev_interactive 5 && return 2
             return 0
         fi
         spin "Verifying branch '$OPT_BRANCH' in $(basename "$DEVICE_REPO" .git)" \
@@ -1169,7 +1216,7 @@ step_device_branch() {
         DEVICE_BRANCH="$OPT_BRANCH"
         (( ! IS_TTY || OPT_YES )) && ok "Device branch › ${BOLD}$DEVICE_BRANCH${NC}"
     else
-        render_wizard_screen 4
+        render_wizard_screen 5
         if (( ${#DEVICE_BRANCHES[@]} == 0 )); then
             fetch_remote_branches "$DEVICE_REPO" DEVICE_BRANCHES DEVICE_HEAD
         fi
@@ -1194,7 +1241,7 @@ step_device_branch() {
             items+=("$b${TAB}$tag")
         done
 
-        ALLOW_BACK=0; has_prev_interactive 4 && ALLOW_BACK=1
+        ALLOW_BACK=0; has_prev_interactive 5 && ALLOW_BACK=1
         menu "Device tree branch (redwood)" "${items[@]}" || return $?
         DEVICE_BRANCH="$MENU_VALUE"
     fi
@@ -1215,7 +1262,7 @@ step_device_branch() {
 step_vendor_branch() {
     if [[ -n "$OPT_VENDOR_BRANCH" ]]; then
         if (( WIZARD_DIR < 0 )); then
-            has_prev_interactive 5 && return 2
+            has_prev_interactive 6 && return 2
             return 0
         fi
         spin "Verifying vendor branch '$OPT_VENDOR_BRANCH'" \
@@ -1240,7 +1287,7 @@ step_vendor_branch() {
     fi
 
     if (( ! OPT_YES )); then
-        render_wizard_screen 5
+        render_wizard_screen 6
     fi
     if (( ${#VENDOR_BRANCHES[@]} == 0 )); then
         fetch_remote_branches "$VENDOR_REPO" VENDOR_BRANCHES VENDOR_HEAD
@@ -1313,7 +1360,7 @@ step_vendor_branch() {
         info "Detected A16 device branch ${BOLD}$DEVICE_BRANCH${NC} — pre-selecting vendor ${BOLD}$preferred${NC}"
     fi
 
-    ALLOW_BACK=0; has_prev_interactive 5 && ALLOW_BACK=1
+    ALLOW_BACK=0; has_prev_interactive 6 && ALLOW_BACK=1
     menu "Vendor tree branch (redwood)" "${items[@]}" || return $?
     VENDOR_BRANCH="$MENU_VALUE"
     if [[ "$VENDOR_BRANCH" != "$preferred" ]]; then
@@ -1325,7 +1372,7 @@ step_vendor_branch() {
 
 step_review() {
     if (( ! OPT_YES )); then
-        render_wizard_screen 6
+        render_wizard_screen 7
     fi
     printf '\n'
     local tag="ready"
@@ -1340,13 +1387,18 @@ step_review() {
     else
         card_kv "Dolby" "Skipped (hardware/dolby untouched)" "$C_MUTED"
     fi
+    if (( VIPER_ENABLED )); then
+        card_kv "ViPER" "Revert ${VIPER_REVERT_COMMIT:0:9} & clone → $VIPER_DEST" "$C_ACCENT"
+    else
+        card_kv "ViPER" "Skipped ($VIPER_DEST untouched)" "$C_MUTED"
+    fi
     card_kv "Device"  "$DEVICE_BRANCH  →  $DEVICE" "$C_TEXT"
     if (( VENDOR_AUTO_MATCH )); then
         card_kv "Vendor" "$VENDOR_BRANCH (auto-matched A16)  →  $VENDOR" "$C_OK"
     else
         card_kv "Vendor" "$VENDOR_BRANCH  →  $VENDOR" "$C_TEXT"
     fi
-    card_kv "Extras"  "hardware/xiaomi, BCR, ViPER4AndroidFX" "$C_MUTED"
+    card_kv "Extras"  "hardware/xiaomi, BCR" "$C_MUTED"
     if [[ -n "$PRECONFIGURED_MATCH" && "$OPT_FORCE_ROM" -eq 0 ]]; then
         card_kv "ROM" "pre-configured ($PRECONFIGURED_MATCH) — selection skipped" "$C_WARN"
     elif [[ -n "$OPT_ROM" ]]; then
@@ -1369,7 +1421,7 @@ step_review() {
 
     local go_label="Start cloning"
     (( DRY_RUN )) && go_label="Preview cloning (dry-run)"
-    ALLOW_BACK=0; has_prev_interactive 6 && ALLOW_BACK=1
+    ALLOW_BACK=0; has_prev_interactive 7 && ALLOW_BACK=1
     menu "Proceed?" \
         "$go_label${TAB}clone all selected repositories" \
         "Go back${TAB}adjust selections" \
@@ -1384,16 +1436,17 @@ step_review() {
 run_wizard() {
     local step=0 rc=0
     WIZARD_DIR=1
-    while (( step <= 6 )); do
+    while (( step <= 7 )); do
         rc=0
         case $step in
             0) step_keys          || rc=$? ;;
             1) step_kernel        || rc=$? ;;
             2) step_camera        || rc=$? ;;
             3) step_dolby         || rc=$? ;;
-            4) step_device_branch || rc=$? ;;
-            5) step_vendor_branch || rc=$? ;;
-            6) step_review        || rc=$? ;;
+            4) step_viper         || rc=$? ;;
+            5) step_device_branch || rc=$? ;;
+            6) step_vendor_branch || rc=$? ;;
+            7) step_review        || rc=$? ;;
         esac
         if (( rc == 2 )); then
             WIZARD_DIR=-1
@@ -1419,6 +1472,8 @@ show_list() {
     printf '  %sCamera:%s   default (vendor_xiaomi_redwood-miuicamera) | 6.1 (redwood_miuicamera-6)\n' "$C_MUTED" "$NC"
     printf '  %sDolby:%s    moto (moto/dolby-dolbyvision) | xiaomi (xiaomi/dolby)\n' "$C_MUTED" "$NC"
     printf '            xiaomi-dv (xiaomi/dolby-dolbyvision) | skip\n'
+    printf '  %sViPER:%s    --no-viper (skip, default) | --viper (revert %s + clone %s)\n' \
+        "$C_MUTED" "$NC" "${VIPER_REVERT_COMMIT:0:9}" "$VIPER_DEST"
 
     section "ROM presets"
     printf '  %sPresets:%s  infinity, avium, clover, axion, pixelos (pos), euclid, derpfest, ascp, manual\n' "$C_MUTED" "$NC"
@@ -1696,6 +1751,24 @@ revert_commits() {
         gitid=(-c user.name="clone.sh" -c user.email="clone@localhost")
     fi
 
+    if [[ "$(git -C "$dest" rev-parse --is-shallow-repository 2>/dev/null || true)" == "true" ]]; then
+        local need_unshallow=0
+        for sha in "$@"; do
+            if ! git -C "$dest" rev-parse --verify --quiet "$sha^{commit}" >/dev/null 2>&1 || \
+               ! git -C "$dest" rev-parse --verify --quiet "${sha}^" >/dev/null 2>&1; then
+                need_unshallow=1
+                break
+            fi
+        done
+        if (( need_unshallow )); then
+            spin "Fetching commit history in $dest" git -C "$dest" fetch --unshallow
+            if (( SPIN_RC != 0 )); then
+                warn "  Could not unshallow $dest — commits near shallow boundary cannot be reverted safely"
+                show_spin_error
+            fi
+        fi
+    fi
+
     for sha in "$@"; do
         short="${sha:0:9}"
         if ! full=$(git -C "$dest" rev-parse --verify --quiet "$sha^{commit}"); then
@@ -1717,6 +1790,11 @@ revert_commits() {
         if [[ -n "$(git -C "$dest" log -n1 --format=%H --grep="This reverts commit $full" HEAD)" ]]; then
             ok "  $short already reverted"
             continue
+        fi
+        if [[ -z "$(git -C "$dest" rev-list --parents -n 1 "$full" | awk '{print $2}')" ]]; then
+            fail "  Refusing to revert root/shallow-boundary commit ${BOLD}$short${NC} (parent missing)"
+            REVERT_FAILED=$((REVERT_FAILED + 1))
+            return 0
         fi
 
         subject=$(git -C "$dest" log -n1 --format=%s "$full")
@@ -2117,31 +2195,15 @@ ro.infinity.camera=108MP + 8MP + 2MP' "$SYSTEM_PROP"
     fi
 }
 
-# ─── POS patches (PixelOS / POS post-configure hook) ──────────────
+# ─── Post-clone optional repos (ViPER & POS patches) ───────────────
 POS_PATCHES_STATUS=""
 ROM_ROOT=""
+CLONE_EXTRA_STATUS=""
 
-step_pos_patches() {
-    if [[ "$ROM" != "pixelos" && "$ROM" != "pos" && "$KEYS_URL" != "$POS_KEYS_REPO" ]]; then
-        return 0
-    fi
-
-    local dest="vendor/pos-patches"
-    section "POS patches"
-
-    if (( DRY_RUN )); then
-        info "[dry-run] croot ; git clone ${OPT_DEPTH:+--depth $OPT_DEPTH }${GH}/vendor_pos-patches $dest"
-        POS_PATCHES_STATUS="dry-run ($dest)"
-        return 0
-    fi
-
-    if type -t croot >/dev/null 2>&1; then
-        croot || { fail "croot failed"; exit 1; }
-    elif [[ -n "${ANDROID_BUILD_TOP:-}" && -d "$ANDROID_BUILD_TOP" ]]; then
-        cd -- "$ANDROID_BUILD_TOP" || { fail "Failed to cd to ANDROID_BUILD_TOP ($ANDROID_BUILD_TOP)"; exit 1; }
-    else
-        cd -- "$ROM_ROOT" || { fail "Failed to return to ROM root ($ROM_ROOT)"; exit 1; }
-    fi
+clone_extra_repo() {
+    local url="$1" dest="$2" name
+    name=$(basename "$url" .git)
+    CLONE_EXTRA_STATUS=""
 
     if [[ -d "$dest" && -n "$(ls -A "$dest" 2>/dev/null)" ]]; then
         local exist_action="$OPT_IF_EXISTS"
@@ -2166,7 +2228,7 @@ step_pos_patches() {
         case "$exist_action" in
             skip)
                 SKIPPED=$((SKIPPED + 1))
-                POS_PATCHES_STATUS="skipped ($dest)"
+                CLONE_EXTRA_STATUS="skipped ($dest)"
                 warn "Skipped existing ${BOLD}$dest${NC}"
                 return 0
                 ;;
@@ -2184,16 +2246,66 @@ step_pos_patches() {
     local -a git_args=(clone)
     [[ -n "$OPT_DEPTH" ]] && git_args+=(--depth "$OPT_DEPTH")
 
-    spin "Cloning vendor_pos-patches → $dest" git "${git_args[@]}" "$POS_PATCHES_REPO" "$dest"
+    spin "Cloning $name → $dest" git "${git_args[@]}" "$url" "$dest"
     if (( SPIN_RC != 0 )); then
-        fail "Failed to clone ${BOLD}vendor_pos-patches${NC} ($dest)"
+        fail "Failed to clone ${BOLD}$name${NC} ($dest)"
         show_spin_error
         exit 1
     fi
 
     CLONED=$((CLONED + 1))
-    POS_PATCHES_STATUS="cloned ($dest)"
-    ok "vendor_pos-patches → $dest (${SPIN_SECS}s)"
+    CLONE_EXTRA_STATUS="cloned ($dest)"
+    ok "$name → $dest (${SPIN_SECS}s)"
+}
+
+step_viper_apply() {
+    if (( ! VIPER_ENABLED )); then
+        return 0
+    fi
+
+    section "ViPER4AndroidFX"
+    if (( DRY_RUN )); then
+        info "[dry-run] git -C $DEVICE revert --no-edit $VIPER_REVERT_COMMIT"
+        info "[dry-run] git clone ${OPT_DEPTH:+--depth $OPT_DEPTH }$VIPER_REPO $VIPER_DEST"
+        VIPER_STATUS="dry-run ($VIPER_DEST)"
+        return 0
+    fi
+
+    local before_failed=$REVERT_FAILED
+    revert_commits "$DEVICE" "$VIPER_REVERT_COMMIT"
+    if (( REVERT_FAILED > before_failed )); then
+        fail "Could not revert ${VIPER_REVERT_COMMIT:0:9} in $DEVICE — skipping $VIPER_DEST clone"
+        exit 1
+    fi
+
+    clone_extra_repo "$VIPER_REPO" "$VIPER_DEST"
+    VIPER_STATUS="$CLONE_EXTRA_STATUS"
+}
+
+step_pos_patches() {
+    if [[ "$ROM" != "pixelos" && "$ROM" != "pos" && "$KEYS_URL" != "$POS_KEYS_REPO" ]]; then
+        return 0
+    fi
+
+    local dest="vendor/pos-patches"
+    section "POS patches"
+
+    if (( DRY_RUN )); then
+        info "[dry-run] croot ; git clone ${OPT_DEPTH:+--depth $OPT_DEPTH }${GH}/vendor_pos-patches $dest"
+        POS_PATCHES_STATUS="dry-run ($dest)"
+        return 0
+    fi
+
+    if type -t croot >/dev/null 2>&1; then
+        croot || { fail "croot failed"; exit 1; }
+    elif [[ -n "${ANDROID_BUILD_TOP:-}" && -d "$ANDROID_BUILD_TOP" ]]; then
+        cd -- "$ANDROID_BUILD_TOP" || { fail "Failed to cd to ANDROID_BUILD_TOP ($ANDROID_BUILD_TOP)"; exit 1; }
+    else
+        cd -- "$ROM_ROOT" || { fail "Failed to return to ROM root ($ROM_ROOT)"; exit 1; }
+    fi
+
+    clone_extra_repo "$POS_PATCHES_REPO" "$dest"
+    POS_PATCHES_STATUS="$CLONE_EXTRA_STATUS"
 }
 
 # ─── Finish ───────────────────────────────────────────────────────
@@ -2215,6 +2327,9 @@ finish() {
     card_center "Device: $DEVICE_BRANCH  ·  Vendor: $VENDOR_BRANCH" "$C_MUTED" "" "$bc"
     if [[ -n "$DOLBY_BRANCH" ]]; then
         card_center "Dolby: $DOLBY_NAME ($DOLBY_BRANCH)" "$C_MUTED" "" "$bc"
+    fi
+    if [[ -n "$VIPER_STATUS" ]]; then
+        card_center "ViPER: $VIPER_STATUS" "$C_MUTED" "" "$bc"
     fi
     if [[ -n "$POS_PATCHES_STATUS" ]]; then
         card_center "POS patches: $POS_PATCHES_STATUS" "$C_MUTED" "" "$bc"
@@ -2243,6 +2358,7 @@ main() {
 
     run_wizard
     step_clone
+    step_viper_apply
     step_a16
 
     if [[ -n "$PRECONFIGURED_MATCH" && "$OPT_FORCE_ROM" -eq 0 ]]; then
