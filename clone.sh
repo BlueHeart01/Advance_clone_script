@@ -16,6 +16,7 @@ GH="https://github.com/BlueHeart01"
 
 KEYS_REPO="$GH/keys.git"
 POS_KEYS_REPO="$GH/POS-keys.git"
+POS_PATCHES_REPO="$GH/vendor_pos-patches.git"
 
 DEVICE_REPO="$GH/android_device_xiaomi_redwood.git"
 VENDOR_REPO="$GH/android_vendor_xiaomi_redwood.git"
@@ -84,36 +85,236 @@ SYSTEM_PROP="$DEVICE/configs/props/system.prop"
 # ─── CLI options ──────────────────────────────────────────────────
 DRY_RUN=0
 FORCE_NO_COLOR=0
+OPT_KEYS=""
+OPT_KERNEL=""
+OPT_CAMERA=""
+OPT_DOLBY=""
+OPT_BRANCH=""
+OPT_VENDOR_BRANCH=""
+OPT_ROM=""
+OPT_PREFIX=""
+OPT_A16=""          # "", "yes", or "no"
+OPT_IF_EXISTS=""    # "", "skip", "reclone", or "abort"
+OPT_DEPTH=""
+OPT_YES=0
+OPT_FORCE_ROM=0
+OPT_LIST=0
+CLI_FLAGS=()
+
+show_version() {
+    printf 'BlueHeart Advance Clone Script v%s\n' "$SCRIPT_VERSION"
+}
 
 usage() {
     cat <<EOF
 BlueHeart Advance Clone Script v${SCRIPT_VERSION}
-Interactive setup for Xiaomi redwood trees, Dolby, vendor branch & ROM config.
+Modern pure-Bash TUI & CLI for Xiaomi redwood trees, Dolby, vendor matching & ROM config.
 
 Usage:
   bash clone.sh [OPTIONS]
 
-Options:
-  -d, --dry-run    Preview all steps without cloning, reverting, or editing files
-      --no-color   Disable ANSI colors and styling
-  -h, --help       Show this help message and exit
+Interactive vs CLI:
+  Run with no arguments for the full interactive TUI wizard (with <- back navigation).
+  Passed flags pre-fill those steps; unset steps prompt interactively unless -y/--yes is given.
+
+Setup Options:
+  -k, --keys <type>           Signing keys: default | pos  (default in -y: default)
+      --kernel <ver>          Kernel tree:  5.4 | 6.18     (default in -y: 6.18)
+      --camera <ver>          MIUI camera:  default | 6.1  (default in -y: default)
+  -D, --dolby <opt>           Dolby tree (hardware/dolby):
+                                moto       -> moto/dolby-dolbyvision  (default in -y)
+                                xiaomi     -> xiaomi/dolby
+                                xiaomi-dv  -> xiaomi/dolby-dolbyvision
+                                skip       -> do not clone hardware/dolby
+                                (also accepts exact branch names)
+  -b, --branch <name>         Device tree branch (android_device_xiaomi_redwood)
+      --vendor-branch <name>  Vendor tree branch (auto-matched in -y if omitted)
+
+ROM & Version Options:
+  -r, --rom <name>            ROM preset: infinity, avium, clover, axion,
+                                pixelos (pos), euclid, derpfest, ascp, manual,
+                                or any custom ROM name
+                                (PixelOS or POS keys auto-clone vendor/pos-patches)
+      --prefix <name>         Product prefix for custom/unlisted ROMs
+      --flag <line>           Append makefile flag line (repeatable)
+      --force-rom             Apply --rom even on pre-configured branches
+      --a16                   Apply Android 16 rollback after cloning
+      --no-a16                Skip Android 16 rollback (default in -y)
+
+Execution & Display:
+      --if-exists <act>       Existing dir policy: skip | reclone | abort
+      --depth <n>             Shallow git clone depth (e.g. 1)
+  -y, --yes                   Non-interactive mode (auto-confirm & defaults)
+  -d, -n, --dry-run           Preview all steps without cloning, reverting, or editing files
+      --list                  Show all options, presets, and live remote branches
+      --no-color              Disable ANSI colors and styling
+  -v, --version               Show script version and exit
+  -h, --help                  Show this help message and exit
+
+Examples:
+  bash clone.sh
+  bash clone.sh -b seventeen-qpr2 --dolby moto -r infinity -y --dry-run
+  bash clone.sh -b seventeen-qpr2 --dolby xiaomi-dv -r pixelos --depth 1 -y
 EOF
 }
 
 parse_args() {
+    local arg val
     while (( $# > 0 )); do
-        case "$1" in
-            -d|--dry-run)  DRY_RUN=1; shift ;;
-            --no-color)    FORCE_NO_COLOR=1; shift ;;
-            -h|--help)     usage; exit 0 ;;
-            --)            shift; break ;;
+        arg="$1"
+        case "$arg" in
+            -d|-n|--dry-run) DRY_RUN=1; shift ;;
+            --no-color)      FORCE_NO_COLOR=1; shift ;;
+            -y|--yes)        OPT_YES=1; shift ;;
+            --force-rom)     OPT_FORCE_ROM=1; shift ;;
+            --list)          OPT_LIST=1; shift ;;
+            --a16)           OPT_A16="yes"; shift ;;
+            --no-a16)        OPT_A16="no"; shift ;;
+            -v|--version)    show_version; exit 0 ;;
+            -h|--help)       usage; exit 0 ;;
+            -k|--keys|--keys=*)
+                if [[ "$arg" == *=* ]]; then val="${arg#*=}"; shift
+                else [[ $# -ge 2 ]] || { printf 'Missing value for %s\n' "$arg" >&2; exit 2; }; val="$2"; shift 2; fi
+                OPT_KEYS=$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]') ;;
+            --kernel|--kernel=*)
+                if [[ "$arg" == *=* ]]; then val="${arg#*=}"; shift
+                else [[ $# -ge 2 ]] || { printf 'Missing value for %s\n' "$arg" >&2; exit 2; }; val="$2"; shift 2; fi
+                OPT_KERNEL=$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]') ;;
+            --camera|--camera=*)
+                if [[ "$arg" == *=* ]]; then val="${arg#*=}"; shift
+                else [[ $# -ge 2 ]] || { printf 'Missing value for %s\n' "$arg" >&2; exit 2; }; val="$2"; shift 2; fi
+                OPT_CAMERA=$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]') ;;
+            -D|--dolby|--dolby=*)
+                if [[ "$arg" == *=* ]]; then val="${arg#*=}"; shift
+                else [[ $# -ge 2 ]] || { printf 'Missing value for %s\n' "$arg" >&2; exit 2; }; val="$2"; shift 2; fi
+                OPT_DOLBY="$val" ;;
+            -b|--branch|--branch=*)
+                if [[ "$arg" == *=* ]]; then val="${arg#*=}"; shift
+                else [[ $# -ge 2 ]] || { printf 'Missing value for %s\n' "$arg" >&2; exit 2; }; val="$2"; shift 2; fi
+                OPT_BRANCH="$val" ;;
+            --vendor-branch|--vendor-branch=*)
+                if [[ "$arg" == *=* ]]; then val="${arg#*=}"; shift
+                else [[ $# -ge 2 ]] || { printf 'Missing value for %s\n' "$arg" >&2; exit 2; }; val="$2"; shift 2; fi
+                OPT_VENDOR_BRANCH="$val" ;;
+            -r|--rom|--rom=*)
+                if [[ "$arg" == *=* ]]; then val="${arg#*=}"; shift
+                else [[ $# -ge 2 ]] || { printf 'Missing value for %s\n' "$arg" >&2; exit 2; }; val="$2"; shift 2; fi
+                OPT_ROM=$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]') ;;
+            --prefix|--prefix=*)
+                if [[ "$arg" == *=* ]]; then val="${arg#*=}"; shift
+                else [[ $# -ge 2 ]] || { printf 'Missing value for %s\n' "$arg" >&2; exit 2; }; val="$2"; shift 2; fi
+                OPT_PREFIX=$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]') ;;
+            --flag|--flag=*)
+                if [[ "$arg" == *=* ]]; then val="${arg#*=}"; shift
+                else [[ $# -ge 2 ]] || { printf 'Missing value for %s\n' "$arg" >&2; exit 2; }; val="$2"; shift 2; fi
+                CLI_FLAGS+=("$val") ;;
+            --if-exists|--if-exists=*)
+                if [[ "$arg" == *=* ]]; then val="${arg#*=}"; shift
+                else [[ $# -ge 2 ]] || { printf 'Missing value for %s\n' "$arg" >&2; exit 2; }; val="$2"; shift 2; fi
+                OPT_IF_EXISTS=$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]') ;;
+            --depth|--depth=*)
+                if [[ "$arg" == *=* ]]; then val="${arg#*=}"; shift
+                else [[ $# -ge 2 ]] || { printf 'Missing value for %s\n' "$arg" >&2; exit 2; }; val="$2"; shift 2; fi
+                [[ "$val" =~ ^[1-9][0-9]*$ ]] || { printf 'Invalid --depth "%s" (expected positive integer)\n' "$val" >&2; exit 2; }
+                OPT_DEPTH="$val" ;;
+            --) shift; break ;;
             *)
-                printf 'Unknown option: %s\n\n' "$1" >&2
-                usage >&2
-                exit 1
+                printf 'Unknown option: %s (try --help)\n' "$1" >&2
+                exit 2
                 ;;
         esac
     done
+
+    if [[ -n "$OPT_IF_EXISTS" ]]; then
+        case "$OPT_IF_EXISTS" in
+            skip|reclone|abort) ;;
+            *) printf 'Invalid --if-exists "%s" (expected: skip | reclone | abort)\n' "$OPT_IF_EXISTS" >&2; exit 2 ;;
+        esac
+    fi
+}
+
+resolve_kernel_choice() {
+    local q="$1" q_low e l u d
+    q_low=$(printf '%s' "$q" | tr '[:upper:]' '[:lower:]')
+    for e in "${KERNEL_OPTIONS[@]}"; do
+        IFS='|' read -r l u d <<< "$e"
+        if [[ "$q_low" == "${l,,}" ]] || [[ "$q_low" == "5.4" && "$l" == *"5.4"* ]] || [[ "$q_low" == "6.18" && "$l" == *"6.18"* ]]; then
+            KERNEL_NAME="$l"; KERNEL_URL="$u"; KERNEL_DEST="$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
+resolve_camera_choice() {
+    local q="$1" q_low e l u d
+    q_low=$(printf '%s' "$q" | tr '[:upper:]' '[:lower:]')
+    for e in "${CAMERA_OPTIONS[@]}"; do
+        IFS='|' read -r l u d <<< "$e"
+        if [[ "$q_low" == "${l,,}" ]] || [[ "$q_low" == "default" && "$l" == Default* ]] || [[ "$q_low" == "6.1" && "$l" == 6.1* ]]; then
+            CAMERA_NAME="$l"; CAMERA_URL="$u"; CAMERA_DEST="$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
+resolve_dolby_choice() {
+    local q="$1" q_low e l b u d target_b=""
+    q_low=$(printf '%s' "$q" | tr '[:upper:]' '[:lower:]')
+    case "$q_low" in
+        moto)      target_b="moto/dolby-dolbyvision" ;;
+        xiaomi)    target_b="xiaomi/dolby" ;;
+        xiaomi-dv) target_b="xiaomi/dolby-dolbyvision" ;;
+        skip|none) target_b="__SKIP__" ;;
+    esac
+    for e in "${DOLBY_OPTIONS[@]}"; do
+        IFS='|' read -r l b u d <<< "$e"
+        if [[ "$target_b" == "__SKIP__" && -z "$b" ]] || \
+           [[ -n "$target_b" && "$b" == "$target_b" ]] || \
+           [[ -n "$b" && "$q" == "$b" ]] || \
+           [[ "$q_low" == "${l,,}" ]]; then
+            DOLBY_NAME="$l"; DOLBY_BRANCH="$b"; DOLBY_URL="$u"; DOLBY_DEST="$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
+validate_cli() {
+    local kw lower_br pre_match=""
+    if [[ -n "$OPT_KEYS" ]]; then
+        case "$OPT_KEYS" in
+            default|keys|pos|pos-keys) ;;
+            *) fail "Invalid --keys '$OPT_KEYS' (expected: default | pos)"; exit 2 ;;
+        esac
+    fi
+    if [[ -n "$OPT_KERNEL" ]] && ! resolve_kernel_choice "$OPT_KERNEL"; then
+        fail "Invalid --kernel '$OPT_KERNEL' (expected: 5.4 | 6.18)"; exit 2
+    fi
+    if [[ -n "$OPT_CAMERA" ]] && ! resolve_camera_choice "$OPT_CAMERA"; then
+        fail "Invalid --camera '$OPT_CAMERA' (expected: default | 6.1)"; exit 2
+    fi
+    if [[ -n "$OPT_DOLBY" ]] && ! resolve_dolby_choice "$OPT_DOLBY"; then
+        fail "Invalid --dolby '$OPT_DOLBY' (expected: moto | xiaomi | xiaomi-dv | skip | exact branch)"; exit 2
+    fi
+    if (( OPT_YES )); then
+        if [[ -z "$OPT_BRANCH" ]]; then
+            fail "Missing required flag -b/--branch when using -y/--yes"
+            exit 2
+        fi
+        lower_br=$(printf '%s' "$OPT_BRANCH" | tr '[:upper:]' '[:lower:]')
+        for kw in "${PRECONFIGURED_KEYWORDS[@]}"; do
+            if [[ "$lower_br" == *"$kw"* ]]; then
+                pre_match="$kw"
+                break
+            fi
+        done
+        if [[ -z "$pre_match" || "$OPT_FORCE_ROM" -eq 1 ]] && [[ -z "$OPT_ROM" ]]; then
+            fail "Missing required flag -r/--rom for branch '$OPT_BRANCH' when using -y/--yes"
+            exit 2
+        fi
+    fi
 }
 
 # ─── Terminal capability & color theme ────────────────────────────
@@ -501,7 +702,10 @@ menu() {
             fi
         done
         while true; do
-            IFS= read -r -p "  Choose [1-$n]: " ans || exit 1
+            if ! IFS= read -r -p "  Choose [1-$n]: " ans; then
+                fail "No interactive input available (use CLI flags with -y/--yes)"
+                exit 1
+            fi
             if [[ "$ans" == "b" || "$ans" == "B" ]] && (( ALLOW_BACK )); then
                 return 2
             fi
@@ -801,8 +1005,46 @@ PREFIX=""; FLAGS=""
 
 CLONED=0; SKIPPED=0; REVERTED=0; REVERT_FAILED=0
 
-# ─── Wizard steps (support back navigation) ───────────────────────
+# ─── Wizard steps (support back navigation & CLI pre-selection) ────
+WIZARD_DIR=1
+
+step_is_interactive() {
+    case "$1" in
+        0) [[ -z "$OPT_KEYS" && "$OPT_YES" -eq 0 ]] ;;
+        1) [[ -z "$OPT_KERNEL" && "$OPT_YES" -eq 0 ]] ;;
+        2) [[ -z "$OPT_CAMERA" && "$OPT_YES" -eq 0 ]] ;;
+        3) [[ -z "$OPT_DOLBY" && "$OPT_YES" -eq 0 ]] ;;
+        4) [[ -z "$OPT_BRANCH" ]] ;;
+        5) [[ -z "$OPT_VENDOR_BRANCH" && "$OPT_YES" -eq 0 ]] ;;
+        6) [[ "$OPT_YES" -eq 0 ]] ;;
+    esac
+}
+
+has_prev_interactive() {
+    local idx="$1" j
+    for (( j = idx - 1; j >= 0; j-- )); do
+        if step_is_interactive "$j"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 step_keys() {
+    local choice="$OPT_KEYS"
+    if [[ -z "$choice" && "$OPT_YES" -eq 1 ]]; then
+        choice="default"
+    fi
+    if [[ -n "$choice" ]]; then
+        (( WIZARD_DIR < 0 )) && return 0
+        case "$choice" in
+            default|keys) KEYS_NAME="Default keys"; KEYS_URL="$KEYS_REPO";     KEYS_DEST="vendor/lineage-priv/keys" ;;
+            pos|pos-keys) KEYS_NAME="POS keys";     KEYS_URL="$POS_KEYS_REPO"; KEYS_DEST="vendor/lineage-priv" ;;
+        esac
+        (( ! IS_TTY || OPT_YES )) && ok "Signing keys › ${BOLD}$KEYS_NAME${NC} ($KEYS_DEST)"
+        return 0
+    fi
+
     render_wizard_screen 0
     ALLOW_BACK=0
     menu "Signing keys" \
@@ -816,6 +1058,20 @@ step_keys() {
 }
 
 step_kernel() {
+    local choice="$OPT_KERNEL"
+    if [[ -z "$choice" && "$OPT_YES" -eq 1 ]]; then
+        choice="6.18"
+    fi
+    if [[ -n "$choice" ]]; then
+        if (( WIZARD_DIR < 0 )); then
+            has_prev_interactive 1 && return 2
+            return 0
+        fi
+        resolve_kernel_choice "$choice"
+        (( ! IS_TTY || OPT_YES )) && ok "Kernel › ${BOLD}$KERNEL_NAME${NC} ($KERNEL_DEST)"
+        return 0
+    fi
+
     local -a items=()
     local e l u d
     for e in "${KERNEL_OPTIONS[@]}"; do
@@ -823,13 +1079,27 @@ step_kernel() {
         items+=("$l${TAB}→  $d")
     done
     render_wizard_screen 1
-    ALLOW_BACK=1
+    ALLOW_BACK=0; has_prev_interactive 1 && ALLOW_BACK=1
     menu "Kernel" "${items[@]}" || return $?
     IFS='|' read -r KERNEL_NAME KERNEL_URL KERNEL_DEST <<< "${KERNEL_OPTIONS[MENU_INDEX]}"
     return 0
 }
 
 step_camera() {
+    local choice="$OPT_CAMERA"
+    if [[ -z "$choice" && "$OPT_YES" -eq 1 ]]; then
+        choice="default"
+    fi
+    if [[ -n "$choice" ]]; then
+        if (( WIZARD_DIR < 0 )); then
+            has_prev_interactive 2 && return 2
+            return 0
+        fi
+        resolve_camera_choice "$choice"
+        (( ! IS_TTY || OPT_YES )) && ok "MIUI camera › ${BOLD}$CAMERA_NAME${NC} ($CAMERA_DEST)"
+        return 0
+    fi
+
     local -a items=()
     local e l u d
     for e in "${CAMERA_OPTIONS[@]}"; do
@@ -837,13 +1107,27 @@ step_camera() {
         items+=("$l${TAB}→  $d")
     done
     render_wizard_screen 2
-    ALLOW_BACK=1
+    ALLOW_BACK=0; has_prev_interactive 2 && ALLOW_BACK=1
     menu "MIUI camera" "${items[@]}" || return $?
     IFS='|' read -r CAMERA_NAME CAMERA_URL CAMERA_DEST <<< "${CAMERA_OPTIONS[MENU_INDEX]}"
     return 0
 }
 
 step_dolby() {
+    local choice="$OPT_DOLBY"
+    if [[ -z "$choice" && "$OPT_YES" -eq 1 ]]; then
+        choice="moto"
+    fi
+    if [[ -n "$choice" ]]; then
+        if (( WIZARD_DIR < 0 )); then
+            has_prev_interactive 3 && return 2
+            return 0
+        fi
+        resolve_dolby_choice "$choice"
+        (( ! IS_TTY || OPT_YES )) && ok "Dolby Atmos › ${BOLD}$DOLBY_NAME${NC}${DOLBY_BRANCH:+ ($DOLBY_BRANCH)}"
+        return 0
+    fi
+
     local -a items=()
     local e l b u d hint
     for e in "${DOLBY_OPTIONS[@]}"; do
@@ -856,41 +1140,64 @@ step_dolby() {
         items+=("$l${TAB}$hint")
     done
     render_wizard_screen 3
-    ALLOW_BACK=1
+    ALLOW_BACK=0; has_prev_interactive 3 && ALLOW_BACK=1
     menu "Dolby Atmos" "${items[@]}" || return $?
     IFS='|' read -r DOLBY_NAME DOLBY_BRANCH DOLBY_URL DOLBY_DEST <<< "${DOLBY_OPTIONS[MENU_INDEX]}"
     return 0
 }
 
 step_device_branch() {
-    render_wizard_screen 4
-    if (( ${#DEVICE_BRANCHES[@]} == 0 )); then
-        fetch_remote_branches "$DEVICE_REPO" DEVICE_BRANCHES DEVICE_HEAD
-    fi
-
-    # Pin default HEAD first; label A16/pre-configured branches cleanly
-    local -a ordered=() items=()
-    local b tag
-    if [[ -n "$DEVICE_HEAD" ]]; then
-        ordered+=("$DEVICE_HEAD")
-    fi
-    for b in "${DEVICE_BRANCHES[@]}"; do
-        [[ "$b" == "$DEVICE_HEAD" ]] && continue
-        ordered+=("$b")
-    done
-
-    for b in "${ordered[@]}"; do
-        tag=""
-        [[ "$b" == "$DEVICE_HEAD" ]] && tag="default"
-        if is_a16_branch "$b"; then
-            if [[ -n "$tag" ]]; then tag="$tag · A16"; else tag="A16"; fi
+    if [[ -n "$OPT_BRANCH" ]]; then
+        if (( WIZARD_DIR < 0 )); then
+            has_prev_interactive 4 && return 2
+            return 0
         fi
-        items+=("$b${TAB}$tag")
-    done
+        spin "Verifying branch '$OPT_BRANCH' in $(basename "$DEVICE_REPO" .git)" \
+            git ls-remote --exit-code --heads "$DEVICE_REPO" "$OPT_BRANCH"
+        if (( SPIN_RC == 2 )); then
+            fail "Branch '$OPT_BRANCH' not found in $DEVICE_REPO"
+            exit 1
+        elif (( SPIN_RC != 0 )); then
+            if (( DRY_RUN )); then
+                warn "Could not reach remote to verify '$OPT_BRANCH' (dry-run continues)"
+            else
+                fail "Could not check branch '$OPT_BRANCH'"
+                show_spin_error
+                exit 1
+            fi
+        fi
+        DEVICE_BRANCH="$OPT_BRANCH"
+        (( ! IS_TTY || OPT_YES )) && ok "Device branch › ${BOLD}$DEVICE_BRANCH${NC}"
+    else
+        render_wizard_screen 4
+        if (( ${#DEVICE_BRANCHES[@]} == 0 )); then
+            fetch_remote_branches "$DEVICE_REPO" DEVICE_BRANCHES DEVICE_HEAD
+        fi
 
-    ALLOW_BACK=1
-    menu "Device tree branch (redwood)" "${items[@]}" || return $?
-    DEVICE_BRANCH="$MENU_VALUE"
+        # Pin default HEAD first; label A16/pre-configured branches cleanly
+        local -a ordered=() items=()
+        local b tag
+        if [[ -n "$DEVICE_HEAD" ]]; then
+            ordered+=("$DEVICE_HEAD")
+        fi
+        for b in "${DEVICE_BRANCHES[@]}"; do
+            [[ "$b" == "$DEVICE_HEAD" ]] && continue
+            ordered+=("$b")
+        done
+
+        for b in "${ordered[@]}"; do
+            tag=""
+            [[ "$b" == "$DEVICE_HEAD" ]] && tag="default"
+            if is_a16_branch "$b"; then
+                if [[ -n "$tag" ]]; then tag="$tag · A16"; else tag="A16"; fi
+            fi
+            items+=("$b${TAB}$tag")
+        done
+
+        ALLOW_BACK=0; has_prev_interactive 4 && ALLOW_BACK=1
+        menu "Device tree branch (redwood)" "${items[@]}" || return $?
+        DEVICE_BRANCH="$MENU_VALUE"
+    fi
 
     # Check pre-configured ROM keywords
     PRECONFIGURED_MATCH=""
@@ -906,7 +1213,35 @@ step_device_branch() {
 }
 
 step_vendor_branch() {
-    render_wizard_screen 5
+    if [[ -n "$OPT_VENDOR_BRANCH" ]]; then
+        if (( WIZARD_DIR < 0 )); then
+            has_prev_interactive 5 && return 2
+            return 0
+        fi
+        spin "Verifying vendor branch '$OPT_VENDOR_BRANCH'" \
+            git ls-remote --exit-code --heads "$VENDOR_REPO" "$OPT_VENDOR_BRANCH"
+        if (( SPIN_RC == 2 )); then
+            fail "Vendor branch '$OPT_VENDOR_BRANCH' not found in $VENDOR_REPO"
+            exit 1
+        elif (( SPIN_RC != 0 )); then
+            if (( DRY_RUN )); then
+                warn "Could not reach remote to verify vendor branch '$OPT_VENDOR_BRANCH' (dry-run continues)"
+            else
+                fail "Could not check vendor branch '$OPT_VENDOR_BRANCH'"
+                show_spin_error
+                exit 1
+            fi
+        fi
+        VENDOR_BRANCH="$OPT_VENDOR_BRANCH"
+        VENDOR_AUTO_MATCH=0
+        VENDOR_AUTO_REASON=""
+        (( ! IS_TTY || OPT_YES )) && ok "Vendor branch › ${BOLD}$VENDOR_BRANCH${NC}"
+        return 0
+    fi
+
+    if (( ! OPT_YES )); then
+        render_wizard_screen 5
+    fi
     if (( ${#VENDOR_BRANCHES[@]} == 0 )); then
         fetch_remote_branches "$VENDOR_REPO" VENDOR_BRANCHES VENDOR_HEAD
     fi
@@ -942,6 +1277,16 @@ step_vendor_branch() {
         hint_pref="default"
     fi
 
+    if (( OPT_YES )); then
+        VENDOR_BRANCH="${preferred:-$VENDOR_HEAD}"
+        if [[ -z "$VENDOR_BRANCH" ]]; then
+            fail "Could not determine default vendor branch"
+            exit 1
+        fi
+        ok "Vendor branch › ${BOLD}$VENDOR_BRANCH${NC}${VENDOR_AUTO_MATCH:+ (auto-matched A16)}"
+        return 0
+    fi
+
     local -a ordered=() items=()
     local b tag
     if [[ -n "$preferred" ]]; then
@@ -968,7 +1313,7 @@ step_vendor_branch() {
         info "Detected A16 device branch ${BOLD}$DEVICE_BRANCH${NC} — pre-selecting vendor ${BOLD}$preferred${NC}"
     fi
 
-    ALLOW_BACK=1
+    ALLOW_BACK=0; has_prev_interactive 5 && ALLOW_BACK=1
     menu "Vendor tree branch (redwood)" "${items[@]}" || return $?
     VENDOR_BRANCH="$MENU_VALUE"
     if [[ "$VENDOR_BRANCH" != "$preferred" ]]; then
@@ -979,10 +1324,13 @@ step_vendor_branch() {
 }
 
 step_review() {
-    render_wizard_screen 6
+    if (( ! OPT_YES )); then
+        render_wizard_screen 6
+    fi
     printf '\n'
     local tag="ready"
     (( DRY_RUN )) && tag="dry-run"
+    (( OPT_YES && ! DRY_RUN )) && tag="auto"
     card_top "Review configuration" "$tag" "$C_ACCENT"
     card_kv "Keys"    "$KEYS_NAME  →  $KEYS_DEST"
     card_kv "Kernel"  "$KERNEL_NAME  →  $KERNEL_DEST"
@@ -999,16 +1347,29 @@ step_review() {
         card_kv "Vendor" "$VENDOR_BRANCH  →  $VENDOR" "$C_TEXT"
     fi
     card_kv "Extras"  "hardware/xiaomi, BCR, ViPER4AndroidFX" "$C_MUTED"
-    if [[ -n "$PRECONFIGURED_MATCH" ]]; then
+    if [[ -n "$PRECONFIGURED_MATCH" && "$OPT_FORCE_ROM" -eq 0 ]]; then
         card_kv "ROM" "pre-configured ($PRECONFIGURED_MATCH) — selection skipped" "$C_WARN"
+    elif [[ -n "$OPT_ROM" ]]; then
+        card_kv "ROM" "$OPT_ROM (pre-selected)" "$C_TEXT"
     else
         card_kv "ROM" "choose after cloning" "$C_TEXT"
     fi
+    if [[ "$KEYS_URL" == "$POS_KEYS_REPO" || "$OPT_ROM" == "pixelos" || "$OPT_ROM" == "pos" ]]; then
+        card_kv "Patches" "vendor_pos-patches → vendor/pos-patches (post-config)" "$C_ACCENT2"
+    fi
+    [[ "$OPT_A16" == "yes" ]] && card_kv "Android" "Apply A16 rollback after cloning" "$C_WARN"
+    [[ "$OPT_A16" == "no" ]]  && card_kv "Android" "Keep cloned (skip A16 rollback)" "$C_MUTED"
+    [[ -n "$OPT_DEPTH" ]]     && card_kv "Depth"   "--depth $OPT_DEPTH" "$C_MUTED"
     card_bot "" "$C_ACCENT"
+
+    if (( OPT_YES )); then
+        ok "Auto-confirmed via --yes"
+        return 0
+    fi
 
     local go_label="Start cloning"
     (( DRY_RUN )) && go_label="Preview cloning (dry-run)"
-    ALLOW_BACK=1
+    ALLOW_BACK=0; has_prev_interactive 6 && ALLOW_BACK=1
     menu "Proceed?" \
         "$go_label${TAB}clone all selected repositories" \
         "Go back${TAB}adjust selections" \
@@ -1022,6 +1383,7 @@ step_review() {
 
 run_wizard() {
     local step=0 rc=0
+    WIZARD_DIR=1
     while (( step <= 6 )); do
         rc=0
         case $step in
@@ -1034,13 +1396,47 @@ run_wizard() {
             6) step_review        || rc=$? ;;
         esac
         if (( rc == 2 )); then
-            (( step > 0 )) && step=$((step - 1))
+            WIZARD_DIR=-1
+            if (( step > 0 )); then
+                step=$((step - 1))
+            else
+                WIZARD_DIR=1
+            fi
         elif (( rc == 0 )); then
+            WIZARD_DIR=1
             step=$((step + 1))
         else
             exit "$rc"
         fi
     done
+}
+
+show_list() {
+    render_banner
+    section "Setup options"
+    printf '  %sKeys:%s     default (BlueHeart01/keys) | pos (BlueHeart01/POS-keys)\n' "$C_MUTED" "$NC"
+    printf '  %sKernel:%s   5.4 (redwood-kernel) | 6.18 (redwood-kernel-6.18)\n' "$C_MUTED" "$NC"
+    printf '  %sCamera:%s   default (vendor_xiaomi_redwood-miuicamera) | 6.1 (redwood_miuicamera-6)\n' "$C_MUTED" "$NC"
+    printf '  %sDolby:%s    moto (moto/dolby-dolbyvision) | xiaomi (xiaomi/dolby)\n' "$C_MUTED" "$NC"
+    printf '            xiaomi-dv (xiaomi/dolby-dolbyvision) | skip\n'
+
+    section "ROM presets"
+    printf '  %sPresets:%s  infinity, avium, clover, axion, pixelos (pos), euclid, derpfest, ascp, manual\n' "$C_MUTED" "$NC"
+    printf '  %sPOS:%s      PixelOS or POS keys auto-clone vendor_pos-patches to vendor/pos-patches\n' "$C_MUTED" "$NC"
+
+    section "Device tree branches"
+    fetch_remote_branches "$DEVICE_REPO" DEVICE_BRANCHES DEVICE_HEAD
+    local b
+    for b in "${DEVICE_BRANCHES[@]}"; do
+        printf '  %s•%s %s%s\n' "$C_OK" "$NC" "$b" "$([[ "$b" == "$DEVICE_HEAD" ]] && printf ' (default)' || true)"
+    done
+
+    section "Vendor tree branches"
+    fetch_remote_branches "$VENDOR_REPO" VENDOR_BRANCHES VENDOR_HEAD
+    for b in "${VENDOR_BRANCHES[@]}"; do
+        printf '  %s•%s %s%s\n' "$C_OK" "$NC" "$b" "$([[ "$b" == "$VENDOR_HEAD" ]] && printf ' (default)' || true)"
+    done
+    printf '\n'
 }
 
 # ─── Clone Dashboard ──────────────────────────────────────────────
@@ -1172,35 +1568,48 @@ step_clone() {
                 render_dashboard
                 sleep 0.04
             else
-                info "[dry-run] git clone ${branch:+-b $branch }$url $dest"
+                info "[dry-run] git clone ${OPT_DEPTH:+--depth $OPT_DEPTH }${branch:+-b $branch }$url $dest"
             fi
             continue
         fi
 
-        # Existing non-empty directory prompt
+        # Existing non-empty directory policy / prompt
         if [[ -d "$dest" && -n "$(ls -A "$dest" 2>/dev/null)" ]]; then
-            if (( IS_TTY )); then
-                render_dashboard
-                DASH_LINES=0   # keep dashboard visible above prompt
+            local exist_action="$OPT_IF_EXISTS"
+            if [[ -z "$exist_action" ]]; then
+                if (( OPT_YES )); then
+                    exist_action="skip"
+                else
+                    if (( IS_TTY )); then
+                        render_dashboard
+                        DASH_LINES=0   # keep dashboard visible above prompt
+                    fi
+                    warn "${BOLD}$dest${NC} already exists and is not empty"
+                    ALLOW_BACK=0
+                    menu "What should I do with $dest?" \
+                        "Skip${TAB}keep what's already there" \
+                        "Re-clone${TAB}delete $dest and clone again" \
+                        "Abort${TAB}stop the script"
+                    case $MENU_INDEX in
+                        0) exist_action="skip" ;;
+                        1) exist_action="reclone" ;;
+                        *) exist_action="abort" ;;
+                    esac
+                fi
             fi
-            warn "${BOLD}$dest${NC} already exists and is not empty"
-            ALLOW_BACK=0
-            menu "What should I do with $dest?" \
-                "Skip${TAB}keep what's already there" \
-                "Re-clone${TAB}delete $dest and clone again" \
-                "Abort${TAB}stop the script"
-            case $MENU_INDEX in
-                0)
+
+            case "$exist_action" in
+                skip)
                     Q_STATE[i]="skipped"
                     Q_NOTE[i]="skipped"
                     SKIPPED=$((SKIPPED + 1))
                     continue
                     ;;
-                1)
+                reclone)
                     rm -rf -- "$dest" || { fail "Failed to remove $dest"; exit 1; }
                     ;;
-                *)
-                    fail "Aborted."
+                abort)
+                    fail "Aborted because $dest already exists."
                     exit 1
                     ;;
             esac
@@ -1208,6 +1617,7 @@ step_clone() {
 
         mkdir -p "$(dirname "$dest")" || { fail "Failed to create parent dir for $dest"; exit 1; }
         local -a git_args=(clone)
+        [[ -n "$OPT_DEPTH" ]] && git_args+=(--depth "$OPT_DEPTH")
         [[ -n "$branch" ]] && git_args+=(-b "$branch")
 
         Q_STATE[i]="active"
@@ -1341,13 +1751,20 @@ step_a16() {
     fi
     card_bot "" "$C_BORDER"
 
-    ALLOW_BACK=0
-    menu "Make tree A16?" \
-        "Yes${TAB}apply the A16 changes above" \
-        "Skip${TAB}keep the trees as cloned"
-    if (( MENU_INDEX != 0 )); then
+    if [[ "$OPT_A16" == "no" ]] || [[ -z "$OPT_A16" && "$OPT_YES" -eq 1 ]]; then
         info "Skipped — trees stay as cloned"
         return 0
+    fi
+
+    if [[ "$OPT_A16" != "yes" ]]; then
+        ALLOW_BACK=0
+        menu "Make tree A16?" \
+            "Yes${TAB}apply the A16 changes above" \
+            "Skip${TAB}keep the trees as cloned"
+        if (( MENU_INDEX != 0 )); then
+            info "Skipped — trees stay as cloned"
+            return 0
+        fi
     fi
 
     if (( ! vendor_is_a16 && ! DRY_RUN )); then
@@ -1370,7 +1787,9 @@ step_a16() {
     else
         info "${BOLD}$A16_VENDOR_PATH${NC}"
         [[ -n "$A16_VENDOR_PATH" ]] && rm -rf -- "$A16_VENDOR_PATH"
-        spin "Re-cloning vendor @ $A16_VENDOR_BRANCH" git clone -b "$A16_VENDOR_BRANCH" "$VENDOR_REPO" "$A16_VENDOR_PATH"
+        local -a reclone_args=(clone -b "$A16_VENDOR_BRANCH")
+        [[ -n "$OPT_DEPTH" ]] && reclone_args+=(--depth "$OPT_DEPTH")
+        spin "Re-cloning vendor @ $A16_VENDOR_BRANCH" git "${reclone_args[@]}" "$VENDOR_REPO" "$A16_VENDOR_PATH"
         if (( SPIN_RC != 0 )); then
             fail "Failed to re-clone $A16_VENDOR_PATH"
             show_spin_error
@@ -1518,6 +1937,51 @@ step_rom() {
     local -a ids=(infinity avium clover axion pixelos euclid derpfest ascp other custom_manual)
 
     section "ROM selection"
+
+    if [[ -n "$OPT_ROM" ]]; then
+        local norm="$OPT_ROM"
+        case "$norm" in
+            euclidos) norm="euclid" ;;
+            pos) [[ -z "$OPT_PREFIX" ]] && norm="pixelos" ;;
+            manual|custom|custom_manual) norm="custom_manual" ;;
+        esac
+        case "$norm" in
+            infinity|avium|clover|axion|pixelos|euclid|derpfest|ascp)
+                ROM="$norm"
+                ROM_LABEL="$norm"
+                rom_preset
+                ;;
+            custom_manual)
+                ROM="custom_manual"
+                ROM_LABEL="Custom (manual edit)"
+                ;;
+            *)
+                ROM="${norm//[[:space:]]/}"
+                ROM_LABEL="$ROM"
+                if [[ -n "$OPT_PREFIX" ]]; then
+                    PREFIX="${OPT_PREFIX//[[:space:]]/}"
+                else
+                    PREFIX="$ROM"
+                fi
+                if (( ${#CLI_FLAGS[@]} == 0 )) && (( ! OPT_YES )); then
+                    warn "'$ROM' is not in the preset list (prefix: $PREFIX)"
+                    collect_custom_flags
+                fi
+                ;;
+        esac
+
+        if (( ${#CLI_FLAGS[@]} > 0 )); then
+            local fl
+            for fl in "${CLI_FLAGS[@]}"; do
+                FLAGS="$FLAGS
+$fl"
+            done
+        fi
+
+        ok "ROM target › ${BOLD}$ROM_LABEL${NC}${PREFIX:+ (prefix: $PREFIX)}"
+        return 0
+    fi
+
     ALLOW_BACK=0
     menu "ROM to configure" "${labels[@]}"
     ROM="${ids[MENU_INDEX]}"
@@ -1542,18 +2006,30 @@ step_rom() {
             rom_preset
             ;;
     esac
+
+    if (( ${#CLI_FLAGS[@]} > 0 )); then
+        local fl
+        for fl in "${CLI_FLAGS[@]}"; do
+            FLAGS="$FLAGS
+$fl"
+        done
+    fi
 }
 
 manual_edit() {
     local target editor="${EDITOR:-nano}"
     section "Manual mode"
-    ask "Product mk filename (e.g. lineage_redwood.mk / spark_redwood.mk)"
-    target="$DEVICE/$ASK_REPLY"
-
     if (( DRY_RUN )); then
-        info "[dry-run] would open/create $target in $editor"
+        info "[dry-run] would prompt for product .mk filename inside $DEVICE/ and open $editor"
         return 0
     fi
+    if (( OPT_YES || ! IS_TTY )); then
+        warn "Manual edit skipped in non-interactive mode — edit $DEVICE/*.mk manually"
+        return 0
+    fi
+
+    ask "Product mk filename (e.g. lineage_redwood.mk / spark_redwood.mk)"
+    target="$DEVICE/$ASK_REPLY"
 
     ALLOW_BACK=0
     if [[ -f "$target" ]]; then
@@ -1641,6 +2117,85 @@ ro.infinity.camera=108MP + 8MP + 2MP' "$SYSTEM_PROP"
     fi
 }
 
+# ─── POS patches (PixelOS / POS post-configure hook) ──────────────
+POS_PATCHES_STATUS=""
+ROM_ROOT=""
+
+step_pos_patches() {
+    if [[ "$ROM" != "pixelos" && "$ROM" != "pos" && "$KEYS_URL" != "$POS_KEYS_REPO" ]]; then
+        return 0
+    fi
+
+    local dest="vendor/pos-patches"
+    section "POS patches"
+
+    if (( DRY_RUN )); then
+        info "[dry-run] croot ; git clone ${OPT_DEPTH:+--depth $OPT_DEPTH }${GH}/vendor_pos-patches $dest"
+        POS_PATCHES_STATUS="dry-run ($dest)"
+        return 0
+    fi
+
+    if type -t croot >/dev/null 2>&1; then
+        croot || { fail "croot failed"; exit 1; }
+    elif [[ -n "${ANDROID_BUILD_TOP:-}" && -d "$ANDROID_BUILD_TOP" ]]; then
+        cd -- "$ANDROID_BUILD_TOP" || { fail "Failed to cd to ANDROID_BUILD_TOP ($ANDROID_BUILD_TOP)"; exit 1; }
+    else
+        cd -- "$ROM_ROOT" || { fail "Failed to return to ROM root ($ROM_ROOT)"; exit 1; }
+    fi
+
+    if [[ -d "$dest" && -n "$(ls -A "$dest" 2>/dev/null)" ]]; then
+        local exist_action="$OPT_IF_EXISTS"
+        if [[ -z "$exist_action" ]]; then
+            if (( OPT_YES )); then
+                exist_action="skip"
+            else
+                warn "${BOLD}$dest${NC} already exists and is not empty"
+                ALLOW_BACK=0
+                menu "What should I do with $dest?" \
+                    "Skip${TAB}keep what's already there" \
+                    "Re-clone${TAB}delete $dest and clone again" \
+                    "Abort${TAB}stop the script"
+                case $MENU_INDEX in
+                    0) exist_action="skip" ;;
+                    1) exist_action="reclone" ;;
+                    *) exist_action="abort" ;;
+                esac
+            fi
+        fi
+
+        case "$exist_action" in
+            skip)
+                SKIPPED=$((SKIPPED + 1))
+                POS_PATCHES_STATUS="skipped ($dest)"
+                warn "Skipped existing ${BOLD}$dest${NC}"
+                return 0
+                ;;
+            reclone)
+                rm -rf -- "$dest" || { fail "Failed to remove $dest"; exit 1; }
+                ;;
+            abort)
+                fail "Aborted because $dest already exists."
+                exit 1
+                ;;
+        esac
+    fi
+
+    mkdir -p "$(dirname "$dest")" || { fail "Failed to create parent dir for $dest"; exit 1; }
+    local -a git_args=(clone)
+    [[ -n "$OPT_DEPTH" ]] && git_args+=(--depth "$OPT_DEPTH")
+
+    spin "Cloning vendor_pos-patches → $dest" git "${git_args[@]}" "$POS_PATCHES_REPO" "$dest"
+    if (( SPIN_RC != 0 )); then
+        fail "Failed to clone ${BOLD}vendor_pos-patches${NC} ($dest)"
+        show_spin_error
+        exit 1
+    fi
+
+    CLONED=$((CLONED + 1))
+    POS_PATCHES_STATUS="cloned ($dest)"
+    ok "vendor_pos-patches → $dest (${SPIN_SECS}s)"
+}
+
 # ─── Finish ───────────────────────────────────────────────────────
 finish() {
     local elapsed=$((SECONDS - START_TIME))
@@ -1649,7 +2204,7 @@ finish() {
         title="Dry run complete!"
         status="No files or repos were modified"
         bc="$C_ACCENT"
-    elif [[ -n "$PRECONFIGURED_MATCH" ]]; then
+    elif [[ -n "$PRECONFIGURED_MATCH" && "$OPT_FORCE_ROM" -eq 0 ]]; then
         status="Pre-configured branch ($PRECONFIGURED_MATCH) - no ROM changes needed"
     fi
 
@@ -1661,6 +2216,9 @@ finish() {
     if [[ -n "$DOLBY_BRANCH" ]]; then
         card_center "Dolby: $DOLBY_NAME ($DOLBY_BRANCH)" "$C_MUTED" "" "$bc"
     fi
+    if [[ -n "$POS_PATCHES_STATUS" ]]; then
+        card_center "POS patches: $POS_PATCHES_STATUS" "$C_MUTED" "" "$bc"
+    fi
     card_center "Finished in $((elapsed / 60))m $((elapsed % 60))s" "$C_MUTED" "" "$bc"
     card_bot "" "$bc"
     printf '\n'
@@ -1671,6 +2229,13 @@ main() {
     check_deps
     init_ui
     WORK_TMP=$(mktemp -d) || { fail "Failed to create temporary directory"; exit 1; }
+    ROM_ROOT="$PWD"
+
+    if (( OPT_LIST )); then
+        show_list
+        exit 0
+    fi
+    validate_cli
 
     if (( ! IS_TTY )); then
         render_banner
@@ -1680,7 +2245,7 @@ main() {
     step_clone
     step_a16
 
-    if [[ -n "$PRECONFIGURED_MATCH" ]]; then
+    if [[ -n "$PRECONFIGURED_MATCH" && "$OPT_FORCE_ROM" -eq 0 ]]; then
         section "ROM selection"
         info "Branch ${BOLD}$DEVICE_BRANCH${NC} is already configured — skipping ROM selection"
     else
@@ -1692,6 +2257,7 @@ main() {
         fi
     fi
 
+    step_pos_patches
     finish
 }
 
