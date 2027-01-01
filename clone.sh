@@ -995,7 +995,7 @@ fetch_remote_branches() {
 KEYS_NAME=""; KEYS_URL=""; KEYS_DEST=""
 KERNEL_NAME=""; KERNEL_URL=""; KERNEL_DEST=""
 CAMERA_NAME=""; CAMERA_URL=""; CAMERA_DEST=""
-DOLBY_NAME=""; DOLBY_BRANCH=""; DOLBY_URL=""; DOLBY_DEST="hardware/dolby"
+DOLBY_NAME=""; DOLBY_BRANCH=""; DOLBY_URL=""; DOLBY_DEST="hardware/dolby"; DOLBY_PATCH_STATUS=""
 VIPER_ENABLED=0; VIPER_LABEL=""; VIPER_STATUS=""
 
 DEVICE_BRANCH=""
@@ -1383,7 +1383,11 @@ step_review() {
     card_kv "Kernel"  "$KERNEL_NAME  →  $KERNEL_DEST"
     card_kv "Camera"  "$CAMERA_NAME  →  $CAMERA_DEST"
     if [[ -n "$DOLBY_BRANCH" ]]; then
-        card_kv "Dolby" "$DOLBY_NAME ($DOLBY_BRANCH)  →  $DOLBY_DEST" "$C_ACCENT"
+        if [[ "$DOLBY_BRANCH" == "xiaomi/dolby-dolbyvision" ]]; then
+            card_kv "Dolby" "$DOLBY_NAME ($DOLBY_BRANCH)  →  $DOLBY_DEST (+ libhwdap.so)" "$C_ACCENT"
+        else
+            card_kv "Dolby" "$DOLBY_NAME ($DOLBY_BRANCH)  →  $DOLBY_DEST" "$C_ACCENT"
+        fi
     else
         card_kv "Dolby" "Skipped (hardware/dolby untouched)" "$C_MUTED"
     fi
@@ -2282,6 +2286,51 @@ step_viper_apply() {
     VIPER_STATUS="$CLONE_EXTRA_STATUS"
 }
 
+step_dolby_patch() {
+    if [[ "$DOLBY_BRANCH" != "xiaomi/dolby-dolbyvision" ]]; then
+        return 0
+    fi
+
+    local audio_effects="$DEVICE/audio/audio_effects.xml"
+    local old_entry='<library name="dap" path="libswdap.so"/>'
+    local new_entry='<library name="dap" path="libhwdap.so"/>'
+
+    section "Xiaomi Dolby + DV patch"
+    if (( DRY_RUN )); then
+        info "[dry-run] sed -i 's|${old_entry}|${new_entry}|' $audio_effects"
+        DOLBY_PATCH_STATUS="dry-run (libhwdap.so)"
+        return 0
+    fi
+
+    if [[ ! -f "$audio_effects" ]]; then
+        warn "Missing $audio_effects — libhwdap.so patch NOT applied"
+        DOLBY_PATCH_STATUS="skipped (file missing)"
+        return 0
+    fi
+
+    if grep -Fq "$new_entry" "$audio_effects" && ! grep -Fq "$old_entry" "$audio_effects"; then
+        DOLBY_PATCH_STATUS="already set (libhwdap.so)"
+        ok "$audio_effects already uses ${BOLD}libhwdap.so${NC}"
+        return 0
+    fi
+
+    if ! grep -Fq "$old_entry" "$audio_effects"; then
+        warn "Anchor line '${old_entry}' not found in $audio_effects — libhwdap.so patch NOT applied"
+        DOLBY_PATCH_STATUS="skipped (anchor not found)"
+        return 0
+    fi
+
+    sed -i "s|${old_entry}|${new_entry}|" "$audio_effects"
+    if grep -Fq "$new_entry" "$audio_effects" && ! grep -Fq "$old_entry" "$audio_effects"; then
+        DOLBY_PATCH_STATUS="patched (libhwdap.so)"
+        ok "Updated ${BOLD}$audio_effects${NC} to use ${BOLD}libhwdap.so${NC} for Xiaomi Dolby + DV"
+    else
+        fail "Failed to update $audio_effects for Xiaomi Dolby + DV"
+        DOLBY_PATCH_STATUS="failed"
+        exit 1
+    fi
+}
+
 step_pos_patches() {
     if [[ "$ROM" != "pixelos" && "$ROM" != "pos" && "$KEYS_URL" != "$POS_KEYS_REPO" ]]; then
         return 0
@@ -2326,7 +2375,7 @@ finish() {
     card_center "$status" "$C_TEXT" "" "$bc"
     card_center "Device: $DEVICE_BRANCH  ·  Vendor: $VENDOR_BRANCH" "$C_MUTED" "" "$bc"
     if [[ -n "$DOLBY_BRANCH" ]]; then
-        card_center "Dolby: $DOLBY_NAME ($DOLBY_BRANCH)" "$C_MUTED" "" "$bc"
+        card_center "Dolby: $DOLBY_NAME ($DOLBY_BRANCH)${DOLBY_PATCH_STATUS:+ · $DOLBY_PATCH_STATUS}" "$C_MUTED" "" "$bc"
     fi
     if [[ -n "$VIPER_STATUS" ]]; then
         card_center "ViPER: $VIPER_STATUS" "$C_MUTED" "" "$bc"
@@ -2360,6 +2409,7 @@ main() {
     step_clone
     step_viper_apply
     step_a16
+    step_dolby_patch
 
     if [[ -n "$PRECONFIGURED_MATCH" && "$OPT_FORCE_ROM" -eq 0 ]]; then
         section "ROM selection"
